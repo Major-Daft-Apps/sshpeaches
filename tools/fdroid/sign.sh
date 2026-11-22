@@ -17,5 +17,5 @@ BUILD_TOOLS=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
 "$BUILD_TOOLS/zipalign" -c -P 16 4 "$IN"
 KS_PASS=$(prop storePassword) "$BUILD_TOOLS/apksigner" sign \
     --ks "$ROOT/.keystore/$(prop storeFile)" --ks-key-alias "$(prop keyAlias)" --ks-pass env:KS_PASS \
-    --out "$OUT" "$IN"
+    --alignment-preserved true --out "$OUT" "$IN"
 "$BUILD_TOOLS/apksigner" verify --print-certs "$OUT" | grep -E 'SHA-256|DN'
