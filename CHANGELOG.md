@@ -4,7 +4,7 @@ All notable SSHPeaches release notes should be tracked here.
 
 ## 1.0.1-beta1 (1000001)
 
-Not sent yet.
+Sent to Google Play open testing on 2026-11-26.
 
 The first open-testing beta after 1.0.0 (version code 1000001; the production release 1.0.1 will be 1000100).
 

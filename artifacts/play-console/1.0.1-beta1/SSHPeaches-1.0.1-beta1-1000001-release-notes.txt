@@ -1,0 +1,5 @@
+What's new in 1.0.1-beta1
+
+- Fixed: a key generated in the app with a passphrase could not log in ("The server rejected the key"). Existing keys work again as they are.
+- If a key cannot be opened, the app now says so and why.
+- Identities show the public key with its fingerprint, with Copy public key and Share public key. Copy public key is also in the identity's menu.
