@@ -130,6 +130,16 @@ fun connectionFailureHelp(
             ),
             actions = editHost + FailureHelpAction.OPEN_IDENTITIES
         )
+        ConnectionFailureKind.KEY_UNREADABLE -> ConnectionFailureHelp(
+            title = "Couldn't load this key",
+            tips = listOf(
+                "The app could not open the Identity key on this device, so the server was never asked. " +
+                    "The reason is in the message above.",
+                "If the key has a passphrase: Identities → ⋮ → Edit, enter the passphrase again and save.",
+                "Or generate a new key (Identities → + → Generate keypair) and use Install Key To Host."
+            ),
+            actions = editHost + FailureHelpAction.OPEN_IDENTITIES
+        )
         ConnectionFailureKind.AUTH -> ConnectionFailureHelp(
             title = "Login rejected",
             tips = listOf(

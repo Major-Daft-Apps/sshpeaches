@@ -150,8 +150,7 @@ object SshRoute {
             val passphrase = runCatching { SecurityManager.getIdentityKeyPassphrase(identityId) }.getOrNull()
             val publicKey = runCatching { SecurityManager.getIdentityPublicKey(identityId) }.getOrNull()
             runCatching {
-                val provider = Ed25519IdentityKeyProvider.load(hop, privateKey, publicKey, passphrase)
-                    ?: hop.loadPrivateKeyFromMemory(privateKey, passphrase)
+                val provider = hop.loadIdentityKey(privateKey, publicKey, passphrase)
                 hop.authPublickey(jump.username, provider)
             }
         }

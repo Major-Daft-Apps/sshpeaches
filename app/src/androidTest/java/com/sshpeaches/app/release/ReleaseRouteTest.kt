@@ -121,6 +121,97 @@ class ReleaseRouteTest {
         }
     }
 
+    /**
+     * A key generated in the app with a passphrase logs in, in a real session; and when the key cannot be opened
+     * on the phone the session says so instead of blaming the server. (1.0.0 could not read back any
+     * passphrase-protected key it had generated, and reported "the server rejected the key".)
+     */
+    @Test
+    fun aPassphraseProtectedKeyLogsInAndAnUnreadableOneIsExplained() {
+        assumeTrue("needs -e boostHost", sshHost != null)
+        val marker = "sshpeaches-release-key-${UUID.randomUUID().toString().take(8)}"
+        val passwordHost = HostConnection(
+            id = "release-key-setup", name = "release-key-setup", host = sshHost!!, port = sshPort, username = sshUser,
+            preferredAuth = AuthMethod.PASSWORD
+        )
+        val keys = listOf(IdentityKeyAlgorithm.ED25519, IdentityKeyAlgorithm.RSA, IdentityKeyAlgorithm.ECDSA).map { algorithm ->
+            val generated = SshKeyGenerator.generate(
+                IdentityKeyGenerationSpec(algorithm = algorithm, rsaBits = 2048, keyPassphrase = "correct horse battery")
+            )
+            val identityId = UUID.randomUUID().toString()
+            AppStateSeeder.seedIdentity(
+                identity = Identity(
+                    id = identityId, label = "release key $algorithm", fingerprint = generated.fingerprint,
+                    createdEpochMillis = System.currentTimeMillis(), hasPrivateKey = true
+                ),
+                privateKey = generated.privateKey,
+                publicKey = generated.publicKey,
+                keyPassphrase = "correct horse battery"
+            )
+            identityId to generated
+        }
+        try {
+            withSession(passwordHost) { service, id, _ ->
+                type(service, id, "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
+                keys.forEach { (_, generated) ->
+                    val key = generated.publicKey.trim().split(' ').take(2).joinToString(" ")
+                    type(service, id, "echo '$key $marker' >> ~/.ssh/authorized_keys")
+                }
+                type(service, id, "echo ADDED-\$(grep -c $marker ~/.ssh/authorized_keys)")
+                waitForOutput(service, id, "ADDED-${keys.size}")
+            }
+            keys.forEachIndexed { index, (identityId, _) ->
+                val keyHost = HostConnection(
+                    id = "release-key-login-$index", name = "release-key-login-$index", host = sshHost!!, port = sshPort,
+                    username = sshUser, preferredAuth = AuthMethod.IDENTITY, preferredIdentityId = identityId
+                )
+                withSession(keyHost, password = null) { service, id, _ ->
+                    type(service, id, "echo K-\$((40+2))")
+                    waitForOutput(service, id, "K-42")
+                }
+            }
+
+            // The same key with the wrong passphrase saved: nothing can be sent to the server.
+            val (identityId, generated) = keys.first()
+            AppStateSeeder.seedIdentity(
+                identity = Identity(
+                    id = identityId, label = "release key unreadable", fingerprint = generated.fingerprint,
+                    createdEpochMillis = System.currentTimeMillis(), hasPrivateKey = true
+                ),
+                privateKey = generated.privateKey,
+                publicKey = generated.publicKey,
+                keyPassphrase = "not the passphrase"
+            )
+            val unreadable = HostConnection(
+                id = "release-key-unreadable", name = "release-key-unreadable", host = sshHost!!, port = sshPort,
+                username = sshUser, preferredAuth = AuthMethod.IDENTITY, preferredIdentityId = identityId
+            )
+            withSessionService { service ->
+                service.startSession(
+                    requestedSessionId = unreadable.id, host = unreadable, mode = ConnectionMode.SSH, passwordOverride = null,
+                    autoTrustUnknownHostKey = true, hostKeyPromptEnabled = false
+                )
+                try {
+                    var message: String? = null
+                    waitFor("the session to fail") {
+                        val snapshot = service.sessionsFlow().value.firstOrNull { it.hostId == unreadable.id }
+                        check(snapshot?.status != SessionStatus.ACTIVE) { "logged in with a key that cannot be opened" }
+                        message = snapshot?.statusMessage
+                        snapshot?.status == SessionStatus.ERROR
+                    }
+                    check(message == "Couldn't load this key: the passphrase saved for it does not open it") { "$message" }
+                } finally {
+                    service.stopSession(unreadable.id)
+                }
+            }
+        } finally {
+            withSession(passwordHost) { service, id, _ ->
+                type(service, id, "sed -i '/$marker/d' ~/.ssh/authorized_keys; echo CLEANED-\$(grep -c $marker ~/.ssh/authorized_keys)")
+                waitForOutput(service, id, "CLEANED-0")
+            }
+        }
+    }
+
     private fun type(service: SessionService, id: String, command: String) {
         service.sendShellInput(id, "$command\n")
         Thread.sleep(300)
@@ -133,7 +224,11 @@ class ReleaseRouteTest {
         waitFor("$expected in the terminal") { output(service, id).contains(expected) }
     }
 
-    private fun withSession(host: HostConnection, block: (SessionService, String, List<String>) -> Unit) {
+    private fun withSession(
+        host: HostConnection,
+        password: String? = sshPassword,
+        block: (SessionService, String, List<String>) -> Unit
+    ) {
         val id = host.id
         val log = CopyOnWriteArrayList<String>()
         val logScope = CoroutineScope(Dispatchers.Default)
@@ -141,7 +236,7 @@ class ReleaseRouteTest {
         try {
             withSessionService { service ->
                 service.startSession(
-                    requestedSessionId = id, host = host, mode = ConnectionMode.SSH, passwordOverride = sshPassword,
+                    requestedSessionId = id, host = host, mode = ConnectionMode.SSH, passwordOverride = password,
                     autoTrustUnknownHostKey = true, hostKeyPromptEnabled = false
                 )
                 try {

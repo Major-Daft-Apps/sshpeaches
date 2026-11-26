@@ -1,5 +1,6 @@
 package com.majordaftapps.sshpeaches.app.service
 
+import com.majordaftapps.sshpeaches.app.util.KeyLoadException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketException
@@ -32,6 +33,8 @@ enum class ConnectionFailureKind(val isNetwork: Boolean = false) {
     AUTH_KEY,
     /** The host logs in with a key, but none is selected or it is missing. */
     KEY_MISSING,
+    /** The identity key could not be read on this device, so the server was never asked. */
+    KEY_UNREADABLE,
     /** Login was rejected and the method is unknown. */
     AUTH,
     /** SSH worked but mosh-server could not be started. */
@@ -50,6 +53,7 @@ internal fun Throwable.connectionFailureKind(): ConnectionFailureKind? {
     repeat(MAX_CAUSE_DEPTH) {
         val cause = current ?: return null
         if (cause is ConnectionFailure) return cause.kind
+        if (cause is KeyLoadException) return ConnectionFailureKind.KEY_UNREADABLE
         if (cause is UserAuthException) return ConnectionFailureKind.AUTH
         // sshj's negotiation: "Unable to reach a settlement of <what>: [ours] and [theirs]".
         if (cause is TransportException && cause.message.orEmpty().startsWith("Unable to reach a settlement")) {

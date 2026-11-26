@@ -1,5 +1,6 @@
 package com.majordaftapps.sshpeaches.app.ui.screens
 
+import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -59,20 +61,25 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.majordaftapps.sshpeaches.app.data.model.HostConnection
 import com.majordaftapps.sshpeaches.app.data.model.Identity
+import com.majordaftapps.sshpeaches.app.data.ssh.IdentityKeyInstaller
 import com.majordaftapps.sshpeaches.app.security.SecurityManager
 import com.majordaftapps.sshpeaches.app.ui.adaptive.AdaptivePaneScaffold
 import com.majordaftapps.sshpeaches.app.ui.adaptive.ShellLayoutMode
@@ -190,6 +197,7 @@ fun IdentitiesScreen(
     val fileImportTarget = remember { mutableStateOf<String?>(null) }
     val dialogBodyMaxHeight = rememberDialogBodyMaxHeight()
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val generating = remember { mutableStateOf(false) }
     val dialogKeyPassphraseState = remember { mutableStateOf("") }
@@ -474,7 +482,7 @@ fun IdentitiesScreen(
         dialogError.value = null
         val privateKey = dialogPrivateKeyState.value.trim()
         val publicKeyInput = dialogPublicKeyState.value.trim()
-        val keyPassphrase = dialogKeyPassphraseState.value.trim().takeIf { it.isNotBlank() }
+        val keyPassphrase = dialogKeyPassphraseState.value.takeIf { it.isNotBlank() }
         val isNewIdentity = editingId.value == null
         val identityId = editingId.value ?: UUID.randomUUID().toString()
         if (editingId.value != null) {
@@ -524,6 +532,102 @@ fun IdentitiesScreen(
 
     fun closeDialog() {
         closeEditorState()
+    }
+
+    fun copyPublicKeyLine(line: String) {
+        clipboardManager.setText(AnnotatedString(line))
+        Toast.makeText(context, "Public key copied", Toast.LENGTH_SHORT).show()
+    }
+
+    fun sharePublicKeyLine(line: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, line)
+        runCatching { context.startActivity(Intent.createChooser(send, "Share public key")) }
+            .onFailure { onShowMessage("No app can receive the public key.") }
+    }
+
+    fun copyPublicKey(identity: Identity) {
+        if (isLocked) {
+            onShowMessage("Unlock the app before copying keys.")
+            return
+        }
+        scope.launch {
+            val line = withContext(Dispatchers.IO) {
+                runCatching { IdentityKeyInstaller.publicKeyLine(identity.id, identity.label) }.getOrNull()
+            }
+            // Toasts need the main thread, whichever thread this scope resumes on.
+            withContext(Dispatchers.Main) {
+                if (line.isNullOrBlank()) {
+                    Toast.makeText(context, NO_PUBLIC_KEY_MESSAGE, Toast.LENGTH_LONG).show()
+                } else {
+                    copyPublicKeyLine(line)
+                }
+            }
+        }
+    }
+
+    // Identities made before the public key was kept (or imported with a passphrase the app only learned later)
+    // get theirs derived from the private key and saved, using the saved passphrase: nothing is asked.
+    LaunchedEffect(items.map { it.id }, isLocked) {
+        if (isLocked) return@LaunchedEffect
+        val ids = items.filter { it.hasPrivateKey }.map { it.id to it.label }
+        withContext(Dispatchers.IO) {
+            ids.forEach { (id, label) ->
+                runCatching {
+                    if (SecurityManager.getIdentityPublicKey(id).isNullOrBlank()) IdentityKeyInstaller.publicKeyLine(id, label)
+                }
+            }
+        }
+    }
+
+    /** The saved public key of [identity] with its fingerprint, and buttons to copy and share it. */
+    @Composable
+    fun SavedPublicKeySection(identity: Identity) {
+        val loaded = produceState<String?>(initialValue = PUBLIC_KEY_LOADING, identity.id, identity.hasPrivateKey, isLocked) {
+            value = if (isLocked) {
+                null
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching { IdentityKeyInstaller.publicKeyLine(identity.id, identity.label) }.getOrNull()
+                }
+            }
+        }
+        val line = loaded.value
+        Column(
+            modifier = Modifier.fillMaxWidth().testTag(UiTestTags.IDENTITY_PUBLIC_KEY_SECTION),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Public key", style = MaterialTheme.typography.titleSmall)
+            when {
+                line === PUBLIC_KEY_LOADING -> Text("Loading...", style = MaterialTheme.typography.bodySmall)
+                isLocked -> Text("Unlock the app to see the public key.", style = MaterialTheme.typography.bodySmall)
+                line.isNullOrBlank() -> Text(NO_PUBLIC_KEY_MESSAGE, style = MaterialTheme.typography.bodySmall)
+                else -> {
+                    SelectionContainer {
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.testTag(UiTestTags.IDENTITY_PUBLIC_KEY_TEXT)
+                        )
+                    }
+                    Text("Fingerprint: ${identity.fingerprint}", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { copyPublicKeyLine(line) },
+                            modifier = Modifier.testTag(UiTestTags.IDENTITY_PUBLIC_KEY_COPY_BUTTON)
+                        ) {
+                            Text("Copy public key")
+                        }
+                        OutlinedButton(
+                            onClick = { sharePublicKeyLine(line) },
+                            modifier = Modifier.testTag(UiTestTags.IDENTITY_PUBLIC_KEY_SHARE_BUTTON)
+                        ) {
+                            Text("Share public key")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun openCopyKeyDialog(identity: Identity) {
@@ -610,6 +714,9 @@ fun IdentitiesScreen(
                         Text("Close")
                     }
                 }
+            }
+            if (editingIdentity != null) {
+                SavedPublicKeySection(editingIdentity)
             }
             OutlinedTextField(
                 value = labelState.value,
@@ -763,7 +870,7 @@ fun IdentitiesScreen(
     fun IdentityDetailsPaneContent(identity: Identity) {
         val attachedHosts = hosts.filter { it.preferredIdentityId == identity.id }
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -776,7 +883,7 @@ fun IdentitiesScreen(
                     Text("Close")
                 }
             }
-            Text(identity.fingerprint, style = MaterialTheme.typography.bodySmall)
+            SavedPublicKeySection(identity)
             identity.username?.let {
                 Text("Username: $it", style = MaterialTheme.typography.bodySmall)
             }
@@ -972,6 +1079,14 @@ fun IdentitiesScreen(
                                                                     openDialog(identity)
                                                                 },
                                                                 modifier = Modifier.testTag(UiTestTags.identityOverflowAction(identity.id, "edit"))
+                                                            )
+                                                            DropdownMenuItem(
+                                                                text = { Text("Copy public key") },
+                                                                onClick = {
+                                                                    overflowIdentityId.value = null
+                                                                    copyPublicKey(identity)
+                                                                },
+                                                                modifier = Modifier.testTag(UiTestTags.identityOverflowAction(identity.id, "copy_public_key"))
                                                             )
                                                             DropdownMenuItem(
                                                                 text = { Text("Delete") },
@@ -1658,6 +1773,11 @@ private fun RowScope.KeyGenOptionButton(
         Text(if (selected) "$label *" else label)
     }
 }
+
+// A marker (compared by identity) for "not read yet", so that a missing key is not shown while it loads.
+private val PUBLIC_KEY_LOADING = String(charArrayOf('l', 'o', 'a', 'd', 'i', 'n', 'g'))
+private const val NO_PUBLIC_KEY_MESSAGE =
+    "No public key yet: the private key needs its passphrase. Edit the identity, enter the passphrase and save."
 
 private fun applyGeneratedKeyPair(
     generated: GeneratedIdentityKeyPair,

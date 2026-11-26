@@ -3,12 +3,8 @@ package com.majordaftapps.sshpeaches.app.data.ssh
 import com.majordaftapps.sshpeaches.app.util.PemBlock
 import java.security.PrivateKey
 import java.security.PublicKey
-import java.security.spec.PKCS8EncodedKeySpec
+import com.majordaftapps.sshpeaches.app.util.EncryptedPkcs8
 import java.util.Base64
-import javax.crypto.Cipher
-import javax.crypto.EncryptedPrivateKeyInfo
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.PBEKeySpec
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.common.Buffer
 import net.schmizz.sshj.common.KeyType
@@ -32,6 +28,10 @@ internal object Ed25519IdentityKeyProvider {
     private val PKCS8_PRIVATE_KEY_HEADER = Base64.getDecoder().decode("MC4CAQEwBQYDK2VwBCIEIA")
     private val X509_PUBLIC_KEY_HEADER = Base64.getDecoder().decode("MCowBQYDK2VwAyEA")
 
+    /**
+     * Null when the key is not a PKCS#8 Ed25519 key (sshj loads the other kinds). Throws
+     * [com.majordaftapps.sshpeaches.app.util.KeyLoadException] when it is passphrase-protected and cannot be opened.
+     */
     fun load(
         @Suppress("UNUSED_PARAMETER")
         client: SSHClient,
@@ -41,10 +41,15 @@ internal object Ed25519IdentityKeyProvider {
     ): KeyProvider? {
         val pem = parsePem(privateKeyMaterial) ?: return null
         val encodedPkcs8 = when (pem.type) {
-            "PRIVATE KEY" -> PKCS8EncodedKeySpec(pem.body).encoded
-            "ENCRYPTED PRIVATE KEY" -> decryptPkcs8PrivateKey(pem.body, passphrase)?.encoded
-            else -> null
-        } ?: return null
+            "PRIVATE KEY" -> pem.body
+            "ENCRYPTED PRIVATE KEY" -> EncryptedPkcs8.decrypt(pem.body, passphrase)
+            else -> return null
+        }
+        return fromPkcs8(encodedPkcs8, publicKeyMaterial)
+    }
+
+    /** The same for an already decrypted PKCS#8 encoding. */
+    fun fromPkcs8(encodedPkcs8: ByteArray, publicKeyMaterial: String?): KeyProvider? {
         val seed = extractEd25519Seed(encodedPkcs8) ?: return null
         val rawPublicKey = Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded
         // Parse the stored public key when present to validate its shape, but prefer the
@@ -79,19 +84,6 @@ internal object Ed25519IdentityKeyProvider {
             val keyType = buffer.readString()
             if (keyType != OPENSSH_ED25519) return null
             buffer.readBytes().takeIf { it.size == ED25519_KEY_SIZE }
-        }.getOrNull()
-    }
-
-    private fun decryptPkcs8PrivateKey(body: ByteArray, passphrase: String?): PKCS8EncodedKeySpec? {
-        if (passphrase.isNullOrBlank()) return null
-        return runCatching {
-            val encryptedInfo = EncryptedPrivateKeyInfo(body)
-            val algorithm = encryptedInfo.algName
-            val secretKey = SecretKeyFactory.getInstance(algorithm)
-                .generateSecret(PBEKeySpec(passphrase.toCharArray()))
-            val cipher = Cipher.getInstance(algorithm)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey, encryptedInfo.algParameters)
-            encryptedInfo.getKeySpec(cipher)
         }.getOrNull()
     }
 

@@ -49,6 +49,14 @@ class ConnectionFailureHelpTest {
     }
 
     @Test
+    fun aKeyThatCouldNotBeLoadedIsNotBlamedOnTheServer() {
+        val help = help(ConnectionFailureKind.KEY_UNREADABLE)
+        assertEquals("Couldn't load this key", help.title)
+        assertTrue(help.tips.none { "authorized_keys" in it })
+        assertEquals(listOf(FailureHelpAction.EDIT_HOST, FailureHelpAction.OPEN_IDENTITIES), help.actions)
+    }
+
+    @Test
     fun detectsPrivateAndLocalOnlyAddresses() {
         listOf("10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.0.10", "100.101.102.103", "169.254.1.1", "nas.local", "pi.lan")
             .forEach { assertTrue(it, isPrivateAddress(it)) }

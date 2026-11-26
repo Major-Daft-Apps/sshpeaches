@@ -2,15 +2,8 @@ package com.majordaftapps.sshpeaches.app.util
 
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.security.spec.ECGenParameterSpec
-import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
-import javax.crypto.Cipher
-import javax.crypto.EncryptedPrivateKeyInfo
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.PBEKeySpec
-import javax.crypto.spec.PBEParameterSpec
 import org.bouncycastle.crypto.params.AsymmetricKeyParameter
 import org.bouncycastle.crypto.params.DSAPrivateKeyParameters
 import org.bouncycastle.crypto.params.DSAPublicKeyParameters
@@ -53,7 +46,6 @@ data class GeneratedIdentityKeyPair(
 )
 
 object SshKeyGenerator {
-    private const val PRIVATE_KEY_PBE_ITERATIONS = 210_000
     private val bouncyCastle by lazy { BouncyCastleProvider() }
 
     fun generate(spec: IdentityKeyGenerationSpec): GeneratedIdentityKeyPair {
@@ -112,9 +104,7 @@ object SshKeyGenerator {
         return runCatching {
             when (pem.type) {
                 "PRIVATE KEY" -> PrivateKeyFactory.createKey(pem.body)
-                "ENCRYPTED PRIVATE KEY" -> decryptPkcs8PrivateKey(pem.body, passphrase)?.let { keySpec ->
-                    PrivateKeyFactory.createKey(keySpec.encoded)
-                }
+                "ENCRYPTED PRIVATE KEY" -> PrivateKeyFactory.createKey(EncryptedPkcs8.decrypt(pem.body, passphrase))
                 "RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY", "OPENSSH PRIVATE KEY" ->
                     OpenSSHPrivateKeyUtil.parsePrivateKeyBlob(pem.body)
                 else -> null
@@ -122,20 +112,7 @@ object SshKeyGenerator {
         }.getOrNull()
     }
 
-    private fun decryptPkcs8PrivateKey(body: ByteArray, passphrase: String?): PKCS8EncodedKeySpec? {
-        if (passphrase.isNullOrBlank()) return null
-        return runCatching {
-            val encryptedInfo = EncryptedPrivateKeyInfo(body)
-            val algorithm = encryptedInfo.algName
-            val secretKey = SecretKeyFactory.getInstance(algorithm)
-                .generateSecret(PBEKeySpec(passphrase.toCharArray()))
-            val cipher = Cipher.getInstance(algorithm)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey, encryptedInfo.algParameters)
-            encryptedInfo.getKeySpec(cipher)
-        }.getOrNull()
-    }
-
-    private fun derivePublicParameters(privateParams: AsymmetricKeyParameter): AsymmetricKeyParameter? = when (privateParams) {
+    internal fun derivePublicParameters(privateParams: AsymmetricKeyParameter): AsymmetricKeyParameter? = when (privateParams) {
         is RSAPrivateCrtKeyParameters -> {
             RSAKeyParameters(false, privateParams.modulus, privateParams.publicExponent)
         }
@@ -160,28 +137,13 @@ object SshKeyGenerator {
         return toPem("PRIVATE KEY", encodedKey)
     }
 
+    // No fallback: if the key cannot be encrypted, generating fails rather than storing it without the passphrase
+    // the user asked for.
     private fun toEncryptedPkcs8Pem(encodedKey: ByteArray, passphrase: String): String {
-        val candidateAlgorithms = listOf(
-            "PBEWithHmacSHA256AndAES_256",
-            "PBEWithHmacSHA1AndAES_256",
-            "PBEWithSHA1AndDESede"
-        )
-        candidateAlgorithms.forEach { algorithm ->
-            runCatching {
-                val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-                val paramSpec = PBEParameterSpec(salt, PRIVATE_KEY_PBE_ITERATIONS)
-                val secretKey = SecretKeyFactory.getInstance(algorithm).generateSecret(PBEKeySpec(passphrase.toCharArray()))
-                val cipher = Cipher.getInstance(algorithm)
-                cipher.init(Cipher.ENCRYPT_MODE, secretKey, paramSpec)
-                val encrypted = cipher.doFinal(encodedKey)
-                val encryptedInfo = EncryptedPrivateKeyInfo(cipher.parameters, encrypted)
-                return toPem("ENCRYPTED PRIVATE KEY", encryptedInfo.encoded)
-            }
-        }
-        return toPkcs8Pem(encodedKey)
+        return toPem("ENCRYPTED PRIVATE KEY", EncryptedPkcs8.encrypt(encodedKey, passphrase))
     }
 
-    private fun toPem(type: String, body: ByteArray): String {
+    internal fun toPem(type: String, body: ByteArray): String {
         val base64 = Base64.getEncoder().encodeToString(body)
         val wrapped = base64.chunked(64).joinToString("\n")
         return buildString {

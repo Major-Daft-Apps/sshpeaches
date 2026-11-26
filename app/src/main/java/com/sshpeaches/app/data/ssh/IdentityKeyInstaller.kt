@@ -6,7 +6,6 @@ import com.majordaftapps.sshpeaches.app.BuildConfig
 import com.majordaftapps.sshpeaches.app.data.model.AuthMethod
 import com.majordaftapps.sshpeaches.app.data.model.HostConnection
 import com.majordaftapps.sshpeaches.app.security.SecurityManager
-import com.majordaftapps.sshpeaches.app.util.SshKeyGenerator
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -123,6 +122,28 @@ object IdentityKeyInstaller {
         }
     }
 
+    /**
+     * The identity's public key as one OpenSSH line (what goes into authorized_keys), or null when there is none.
+     * It is the private key's own public half whenever the private key can be read with the saved passphrase; the
+     * stored line is then kept only if it is the same key (for its comment), and replaced otherwise, so identities
+     * saved without a public key get one here. Never asks for anything.
+     */
+    fun publicKeyLine(identityId: String, comment: String? = null): String? {
+        val stored = runCatching { SecurityManager.getIdentityPublicKey(identityId) }.getOrNull()
+            ?.lineSequence()?.map { it.trim() }?.firstOrNull { it.isNotBlank() }
+        val privateKey = runCatching { SecurityManager.getIdentityKey(identityId) }.getOrNull()?.takeIf { it.isNotBlank() }
+        val derived = privateKey?.let {
+            publicKeyLineFromPrivate(it, runCatching { SecurityManager.getIdentityKeyPassphrase(identityId) }.getOrNull())
+        }
+        fun keyOf(line: String) = line.split(Regex("\\s+")).take(2)
+        if (derived == null) return stored
+        if (stored != null && keyOf(stored) == keyOf(derived)) return stored
+        val cleanComment = comment.orEmpty().filter { it >= ' ' && it != '\u007f' }.trim()
+        val line = (keyOf(derived) + listOfNotNull(cleanComment.takeIf { it.isNotBlank() })).joinToString(" ")
+        runCatching { SecurityManager.storeIdentityPublicKey(identityId, line) }
+        return line
+    }
+
     private fun resolvePublicKey(identityId: String, identityPassphraseOverride: String?): String? {
         // The key installed must be the one the app logs in with, so derive it from the private key when there is
         // one. A stored public key is only a fallback (e.g. an encrypted key without its passphrase): it can come
@@ -132,10 +153,7 @@ object IdentityKeyInstaller {
         if (privateKey != null) {
             val passphrase = identityPassphraseOverride?.takeIf { it.isNotBlank() }
                 ?: runCatching { SecurityManager.getIdentityKeyPassphrase(identityId) }.getOrNull()
-            val derived = SshKeyGenerator.derivePublicKeyFromPrivate(
-                privateKeyMaterial = privateKey,
-                passphrase = passphrase
-            )?.trim()
+            val derived = publicKeyLineFromPrivate(privateKey, passphrase)
             if (!derived.isNullOrBlank()) {
                 runCatching { SecurityManager.storeIdentityPublicKey(identityId, derived) }
                 return derived
@@ -193,12 +211,7 @@ object IdentityKeyInstaller {
                     "hasPassphrase=${!passphrase.isNullOrBlank()}"
             )
             try {
-                val keyProvider = Ed25519IdentityKeyProvider.load(
-                    client = client,
-                    privateKeyMaterial = privateKey,
-                    publicKeyMaterial = publicKey,
-                    passphrase = passphrase
-                ) ?: client.loadPrivateKeyFromMemory(privateKey, passphrase)
+                val keyProvider = client.loadIdentityKey(privateKey, publicKey, passphrase)
                 client.authPublickey(host.username, keyProvider)
                 if (client.isAuthenticated) return
             } catch (error: Throwable) {

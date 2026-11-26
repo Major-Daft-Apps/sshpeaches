@@ -43,7 +43,8 @@ import com.majordaftapps.sshpeaches.app.sftp.SftpSegmentWriter
 import com.majordaftapps.sshpeaches.app.sftp.SftpSegmentedTransfer
 import com.majordaftapps.sshpeaches.app.sftp.SftpTransferCancelledException
 import com.majordaftapps.sshpeaches.app.sftp.SftpTransferSettings
-import com.majordaftapps.sshpeaches.app.data.ssh.Ed25519IdentityKeyProvider
+import com.majordaftapps.sshpeaches.app.data.ssh.loadIdentityKey
+import com.majordaftapps.sshpeaches.app.util.KeyLoadException
 import com.majordaftapps.sshpeaches.app.data.ssh.HostSystemInfo
 import com.majordaftapps.sshpeaches.app.data.ssh.HostSystemInfoCollector
 import com.majordaftapps.sshpeaches.app.data.ssh.SshClientProvider
@@ -58,7 +59,6 @@ import com.majordaftapps.sshpeaches.app.util.legacyLoopbackDestinationHost
 import com.majordaftapps.sshpeaches.app.widget.HostWidgets
 import com.majordaftapps.sshpeaches.app.widget.WidgetSessionStore
 import com.majordaftapps.sshpeaches.app.util.parseSnippetReference
-import com.majordaftapps.sshpeaches.app.data.ssh.loadPrivateKeyFromMemory
 import com.majordaftapps.sshpeaches.app.util.selectedHostId
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalSession
@@ -3824,15 +3824,32 @@ class SessionService : Service() {
                     "required=$required, hasPassphrase=${!keyPassphrase.isNullOrBlank()}, " +
                     "hasPublicKey=${!publicKey.isNullOrBlank()}"
             )
-            var providerSource = "sshj-memory"
-            val keyProvider = Ed25519IdentityKeyProvider.load(
-                client = client,
-                privateKeyMaterial = privateKey,
-                publicKeyMaterial = publicKey,
-                passphrase = keyPassphrase
-            )?.also {
-                providerSource = "ed25519-pkcs8-direct"
-            } ?: client.loadPrivateKeyFromMemory(privateKey, keyPassphrase)
+            val keyProvider = try {
+                client.loadIdentityKey(privateKey, publicKey, keyPassphrase)
+            } catch (loadError: KeyLoadException) {
+                // Nothing was sent to the server: say what is wrong with the key, not that the server refused it.
+                UiDebugLog.result(
+                    "SessionService.identityKeyProvider",
+                    false,
+                    "sessionId=$sessionId, hostId=${host.id}, identityId=${identityId.take(8)}, reason=${loadError.reason}"
+                )
+                if (required) {
+                    throw ConnectionFailure(loadError.message.orEmpty(), ConnectionFailureKind.KEY_UNREADABLE, loadError)
+                }
+                SessionLogBus.emit(
+                    SessionLogBus.Entry(
+                        hostId = sessionId,
+                        level = SessionLogBus.LogLevel.WARN,
+                        message = "${loadError.message}. Falling back to password."
+                    )
+                )
+                return false
+            }
+            val providerSource = if (keyProvider is net.schmizz.sshj.userauth.keyprovider.FileKeyProvider) {
+                "sshj-memory"
+            } else {
+                "ed25519-pkcs8-direct"
+            }
             val keyType = runCatching { keyProvider.type.toString() }.getOrDefault("unknown")
             UiDebugLog.result(
                 "SessionService.identityKeyProvider",
@@ -4455,12 +4472,7 @@ class SessionService : Service() {
         if (privateKey.isNullOrBlank()) return false
         val keyPassphrase = runCatching { SecurityManager.getIdentityKeyPassphrase(identityId) }.getOrNull()
         val publicKey = runCatching { SecurityManager.getIdentityPublicKey(identityId) }.getOrNull()
-        val keyProvider = Ed25519IdentityKeyProvider.load(
-            client = client,
-            privateKeyMaterial = privateKey,
-            publicKeyMaterial = publicKey,
-            passphrase = keyPassphrase
-        ) ?: client.loadPrivateKeyFromMemory(privateKey, keyPassphrase)
+        val keyProvider = client.loadIdentityKey(privateKey, publicKey, keyPassphrase)
         client.authPublickey(host.username, keyProvider)
         return client.isAuthenticated
     }
@@ -4615,8 +4627,7 @@ class SessionService : Service() {
                                 ?: return@runCatching null
                             val passphrase = runCatching { SecurityManager.getIdentityKeyPassphrase(identity.id) }.getOrNull()
                             val publicKey = runCatching { SecurityManager.getIdentityPublicKey(identity.id) }.getOrNull()
-                            val provider = Ed25519IdentityKeyProvider.load(client, privateKey, publicKey, passphrase)
-                                ?: client.loadPrivateKeyFromMemory(privateKey, passphrase)
+                            val provider = client.loadIdentityKey(privateKey, publicKey, passphrase)
                             ForwardedAgent.Key(identity.label, provider.public, provider.private)
                         }.onFailure { failed++ }.getOrNull()
                     }
