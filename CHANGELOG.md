@@ -2,6 +2,21 @@
 
 All notable SSHPeaches release notes should be tracked here.
 
+## 1.0.1-beta1 (1000001)
+
+Not sent yet.
+
+The first open-testing beta after 1.0.0 (version code 1000001; the production release 1.0.1 will be 1000100).
+
+- **Fixed: a key generated in the app with a passphrase could not log in.** The session ended with "The server rejected the key", although the key had never been sent: the app could not open it. On Android the passphrase protection was written in a form the app could not read back (and, after the first connection in a run of the app, with the wrong algorithm label). This affected Ed25519, RSA and ECDSA keys alike; keys without a passphrase were not affected. Keys made by earlier versions open again as they are; nothing needs to be generated again.
+- New keys with a passphrase are protected with PBKDF2 (HMAC-SHA256) and AES-256, which OpenSSL and OpenSSH also read. If a key cannot be encrypted, generating it now fails instead of saving it without the passphrase.
+- **A key that cannot be opened is reported as such.** The session says "Couldn't load this key:" and why (no passphrase saved, the saved passphrase does not open it, or a format the app cannot read), with its own help text, instead of a rejected login. The key is opened before the login starts.
+- RSA and ECDSA keys generated in the app are loaded by the app itself; imported OpenSSH-format, PEM and PKCS#8 keys were checked again, each with and without a passphrase.
+- The passphrase typed in the identity editor is saved exactly as typed; spaces at its ends used to be cut off.
+- **Identities show the public key.** Editing an identity (and its details pane on wide screens) shows the public key with the fingerprint, a "Copy public key" button and "Share public key", which opens Android's share sheet with the key as text. The identity's ⋮ menu has "Copy public key" too.
+- An identity saved without a public key gets it worked out from its private key and saved, using the passphrase already saved; nothing is asked.
+- Tests: device tests log in to OpenSSH 9.7 with generated and imported Ed25519, RSA and ECDSA keys, with and without a passphrase, and the release build runs a session with each.
+
 ## 1.0.0 (1000000)
 
 Not released yet.
